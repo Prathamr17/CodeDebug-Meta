@@ -1,0 +1,76 @@
+spec_version: 1
+name: code-debug-env
+type: space
+runtime: fastapi
+app: server.app:app
+port: 7860
+
+# ── Human-readable metadata ──────────────────────────────────────────────────
+description: >
+  A real-world reinforcement-learning environment where an AI agent debugs
+  broken Python functions.  The agent receives buggy code with a docstring and
+  must return a corrected version, evaluated against hidden unit tests.
+  Partial rewards guide the agent throughout the episode.
+version: "1.0.0"
+author: Pratham Rupesh Raikar
+tags:
+  - openenv
+  - code-debugging
+  - software-engineering
+  - reinforcement-learning
+
+# ── API endpoints ─────────────────────────────────────────────────────────────
+api:
+  reset: POST /reset
+  step:  POST /step
+  state: GET  /state
+
+# ── Observation space ─────────────────────────────────────────────────────────
+observation_space:
+  task_id:        string
+  function_name:  string
+  buggy_code:     string
+  docstring:      string
+  error_message:  "string | null"
+  test_results:   "list[bool] | null"
+  attempt:        integer
+
+# ── Action space ──────────────────────────────────────────────────────────────
+action_space:
+  fixed_code: string   # corrected Python function (no markdown, raw code)
+
+# ── Reward ────────────────────────────────────────────────────────────────────
+reward:
+  min: 0.0
+  max: 1.0
+  partial: true
+  description: >
+    +0.1  syntax valid
+    +0.1  executes without runtime error
+    +0.8/N  per unit test passed  (N = number of tests for the task)
+    +0.1  bonus for a perfect score on the hard task
+    -0.1  if submitted code is identical to buggy code
+    -0.2  if execution times out (infinite loop detected)
+
+# ── Tasks ─────────────────────────────────────────────────────────────────────
+tasks:
+  - id: easy_off_by_one
+    difficulty: easy
+    description: Fix a single off-by-one loop error in sum_list()
+    num_tests: 5
+
+  - id: medium_logic_bug
+    difficulty: medium
+    description: Fix a silent logic bug in is_palindrome() (no crash, wrong output)
+    num_tests: 8
+
+  - id: hard_multiple_bugs
+    difficulty: hard
+    description: Fix three distinct bugs in merge_sorted_lists()
+    num_tests: 10
+
+# ── Runtime constraints ───────────────────────────────────────────────────────
+runtime:
+  max_inference_minutes: 20
+  vcpu: 2
+  memory_gb: 8

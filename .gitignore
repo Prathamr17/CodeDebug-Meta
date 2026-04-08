@@ -1,0 +1,8 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+test_local_fix.py
+openenv_code_debug.egg-info/
+dist/

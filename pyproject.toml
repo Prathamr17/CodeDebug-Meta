@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openenv-code-debug"
+version = "1.0.0"
+description = "CodeDebugEnv — real-world Python debugging environment for OpenEnv"
+requires-python = ">=3.10"
+dependencies = [
+    "openenv-core>=0.1.0",
+    "fastapi==0.111.0",
+    "uvicorn==0.29.0",
+    "pydantic==2.7.1",
+    "requests==2.31.0",
+    "openai==1.30.1",
+    "pyyaml==6.0.1",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+# Enables: uv run server
+server = "code_debug.server.app:main"
+
+[tool.setuptools]
+include-package-data = true
+packages = ["code_debug", "code_debug.server"]
+package-dir = { "code_debug" = ".", "code_debug.server" = "server" }
