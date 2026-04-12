@@ -20,12 +20,9 @@ import time
 import requests
 
 # ── Env vars — use `or` fallback so empty-string vars also use defaults ────────
-API_BASE_URL = os.getenv("API_BASE_URL") or "https://router.huggingface.co/v1"
-MODEL_NAME   = os.getenv("MODEL_NAME")   or "meta-llama/Llama-3.1-8B-Instruct"
-HF_TOKEN     = os.getenv("API_KEY") or os.getenv("HF_TOKEN") or ""
-# IMPORTANT: default to localhost — the evaluator runs the Docker container locally.
-# Do NOT default to the HF Space URL; that is unreachable in the evaluator sandbox.
-ENV_URL      = (os.getenv("ENV_URL") or "http://localhost:7860").rstrip("/")
+API_BASE_URL = os.environ["API_BASE_URL"]
+MODEL_NAME   = os.environ.get("MODEL_NAME", "meta-llama/Llama-3.1-8B-Instruct")
+ENV_URL      = os.environ.get("ENV_URL", "http://localhost:7860").rstrip("/")
 
 TASK_IDS    = ["easy_off_by_one", "medium_logic_bug", "hard_multiple_bugs"]
 ENV_NAME    = "code-debug-env"
@@ -175,7 +172,7 @@ def call_llm(client, obs: dict) -> str:
 def main() -> None:
     # Import and create client INSIDE main() so module-level import never crashes
     from openai import OpenAI
-    client = OpenAI(base_url=API_BASE_URL, api_key=HF_TOKEN)
+    client = OpenAI(base_url=os.environ["API_BASE_URL"], api_key=os.environ["API_KEY"])
 
     rewards     : list[float] = []
     steps_taken : int         = 0
