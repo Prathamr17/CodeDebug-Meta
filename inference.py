@@ -20,12 +20,20 @@ import time
 import requests
 
 # ── Env vars — use `or` fallback so empty-string vars also use defaults ────────
-API_BASE_URL = os.getenv("API_BASE_URL") or "https://router.huggingface.co/v1"
-MODEL_NAME   = os.getenv("MODEL_NAME")   or "meta-llama/Llama-3.1-8B-Instruct"
-HF_TOKEN     = os.getenv("HF_TOKEN")     or os.getenv("API_KEY") or ""
-# IMPORTANT: default to localhost — the evaluator runs the Docker container locally.
-# Do NOT default to the HF Space URL; that is unreachable in the evaluator sandbox.
-ENV_URL      = (os.getenv("ENV_URL") or "http://localhost:7860").rstrip("/")
+# API_BASE_URL = os.getenv("API_BASE_URL") or "https://router.huggingface.co/v1"
+# MODEL_NAME   = os.getenv("MODEL_NAME")   or "meta-llama/Llama-3.1-8B-Instruct"
+# HF_TOKEN     = os.getenv("HF_TOKEN")     or os.getenv("API_KEY") or ""
+# # IMPORTANT: default to localhost — the evaluator runs the Docker container locally.
+# # Do NOT default to the HF Space URL; that is unreachable in the evaluator sandbox.
+# ENV_URL      = (os.getenv("ENV_URL") or "http://localhost:7860").rstrip("/")
+
+API_BASE_URL = os.environ["API_BASE_URL"]
+MODEL_NAME   = os.environ["MODEL_NAME"]
+HF_TOKEN      = os.environ["HF_TOKEN"]
+
+ENV_URL = (
+    os.getenv("ENV_URL") or "http://localhost:7860"
+).rstrip("/")
 
 TASK_IDS    = ["easy_off_by_one", "medium_logic_bug", "hard_multiple_bugs"]
 ENV_NAME    = "code-debug-env"
