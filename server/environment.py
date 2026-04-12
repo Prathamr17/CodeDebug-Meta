@@ -4,16 +4,10 @@ CodeDebugEnv — core environment logic.
 Three tasks (easy → medium → hard) where an agent receives a buggy Python
 function and must return the corrected version.  Rewards are partial and
 deterministic, suitable for RL training.
-
-KEY FIX: Replaced SIGALRM with concurrent.futures timeout.
-SIGALRM only works from the main thread. FastAPI runs sync route handlers
-in a threadpool, so signal.signal() raised ValueError and every test
-silently failed → 0 tests passed → reward always 0.2.
 """
 import ast
-import concurrent.futures
+import sys
 from typing import Any
-
 
 # ─────────────────────────────────────────────
 # Task Definitions
@@ -22,7 +16,6 @@ from typing import Any
 TASKS: dict[str, dict[str, Any]] = {
     "easy_off_by_one": {
         "function_name": "sum_list",
-        "difficulty": "easy",
         "docstring": (
             "Returns the sum of all elements in a list of numbers. "
             "Example: sum_list([1, 2, 3]) == 6"
@@ -34,6 +27,13 @@ TASKS: dict[str, dict[str, Any]] = {
             "        total += nums[i]\n"
             "    return total"
         ),
+        "correct_code": (
+            "def sum_list(nums):\n"
+            "    total = 0\n"
+            "    for i in range(len(nums)):\n"
+            "        total += nums[i]\n"
+            "    return total"
+        ),
         "tests": [
             ("sum_list([1, 2, 3])", 6),
             ("sum_list([0, 0, 0])", 0),
@@ -41,10 +41,10 @@ TASKS: dict[str, dict[str, Any]] = {
             ("sum_list([])", 0),
             ("sum_list([-1, -2, -3])", -6),
         ],
+        "difficulty": "easy",
     },
     "medium_logic_bug": {
         "function_name": "is_palindrome",
-        "difficulty": "medium",
         "docstring": (
             "Returns True if the string s is a palindrome (reads the same forwards "
             "and backwards), ignoring case. "
@@ -54,6 +54,11 @@ TASKS: dict[str, dict[str, Any]] = {
             "def is_palindrome(s):\n"
             "    s = s.lower()\n"
             "    return s == s[1:]  # bug here"
+        ),
+        "correct_code": (
+            "def is_palindrome(s):\n"
+            "    s = s.lower()\n"
+            "    return s == s[::-1]"
         ),
         "tests": [
             ("is_palindrome('racecar')", True),
@@ -65,10 +70,10 @@ TASKS: dict[str, dict[str, Any]] = {
             ("is_palindrome('aba')", True),
             ("is_palindrome('abba')", True),
         ],
+        "difficulty": "medium",
     },
     "hard_multiple_bugs": {
         "function_name": "merge_sorted_lists",
-        "difficulty": "hard",
         "docstring": (
             "Merges two sorted lists into one sorted list. "
             "Example: merge_sorted_lists([1, 3, 5], [2, 4, 6]) == [1, 2, 3, 4, 5, 6]"
@@ -86,6 +91,19 @@ TASKS: dict[str, dict[str, Any]] = {
             "            j += 1\n"
             "    return result  # bug 3: missing leftover elements"
         ),
+        "correct_code": (
+            "def merge_sorted_lists(l1, l2):\n"
+            "    result = []\n"
+            "    i, j = 0, 0\n"
+            "    while i < len(l1) or j < len(l2):\n"
+            "        if i < len(l1) and (j >= len(l2) or l1[i] <= l2[j]):\n"
+            "            result.append(l1[i])\n"
+            "            i += 1\n"
+            "        else:\n"
+            "            result.append(l2[j])\n"
+            "            j += 1\n"
+            "    return result"
+        ),
         "tests": [
             ("merge_sorted_lists([1, 3, 5], [2, 4, 6])", [1, 2, 3, 4, 5, 6]),
             ("merge_sorted_lists([], [1, 2, 3])", [1, 2, 3]),
@@ -98,61 +116,39 @@ TASKS: dict[str, dict[str, Any]] = {
             ("merge_sorted_lists([-3, -1], [-2, 0])", [-3, -2, -1, 0]),
             ("merge_sorted_lists([5], [1, 2, 3, 4, 6])", [1, 2, 3, 4, 5, 6]),
         ],
+        "difficulty": "hard",
     },
 }
 
 
 # ─────────────────────────────────────────────
-# Helpers
+# Timeout helper — thread-based, safe in any thread (FastAPI async workers)
 # ─────────────────────────────────────────────
 
-def _strip_markdown(code: str) -> str:
-    """Remove ```python / ``` fences and leading prose before 'def'."""
-    lines = code.strip().splitlines()
-    if lines and lines[0].strip().startswith("```"):
-        lines = lines[1:]
-    if lines and lines[-1].strip().startswith("```"):
-        lines = lines[:-1]
-    # Skip leading prose before the function definition
-    cleaned = []
-    found_def = False
-    for line in lines:
-        if not found_def and line.strip().startswith("def "):
-            found_def = True
-        if found_def:
-            cleaned.append(line)
-    if cleaned:
-        return "\n".join(cleaned).strip()
-    return "\n".join(lines).strip()
+import concurrent.futures as _cf
 
-
-def _safe_eval(expr: str, namespace: dict, timeout: int = 5) -> Any:
+def _run_with_timeout(expr: str, namespace: dict, timeout: int = 3):
+    """Evaluate *expr* in *namespace* with a thread-based timeout.
+    Uses threads instead of SIGALRM so it works inside FastAPI async workers.
     """
-    Evaluate expr in namespace with a timeout.
-
-    Uses concurrent.futures so it is safe from ANY thread, including
-    FastAPI's worker threadpool. SIGALRM-based timeout is NOT used because
-    signal.signal() raises ValueError when called from a non-main thread.
-    """
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(eval, expr, namespace)
+    with _cf.ThreadPoolExecutor(max_workers=1) as ex:
+        future = ex.submit(eval, expr, dict(namespace))
         try:
             return future.result(timeout=timeout)
-        except concurrent.futures.TimeoutError:
-            raise TimeoutError(f"Eval timed out after {timeout}s")
+        except _cf.TimeoutError:
+            raise TimeoutError("Execution timed out")
 
 
 # ─────────────────────────────────────────────
-# Environment
+# Environment class
 # ─────────────────────────────────────────────
 
 class CodeDebugEnv:
     """
-    Stateful single-turn code-debugging RL environment.
-
-    reset(task_id) -> initial observation dict
-    step(fixed_code) -> (obs_dict, reward, done, info)
-    state() -> current state dict
+    Stateful environment: one task per episode.
+    reset(task_id) → initial Observation dict
+    step(fixed_code) → (obs, reward, done, info)
+    state() → current state dict
     """
 
     def __init__(self) -> None:
@@ -161,16 +157,16 @@ class CodeDebugEnv:
         self.attempt: int = 0
         self.done: bool = False
 
+    # ── OpenEnv API ──────────────────────────
+
     def reset(self, task_id: str = "easy_off_by_one") -> dict:
         if task_id not in TASKS:
-            raise ValueError(
-                f"Unknown task_id '{task_id}'. Valid: {list(TASKS)}"
-            )
+            raise ValueError(f"Unknown task_id '{task_id}'. Valid: {list(TASKS)}")
         self.current_task_id = task_id
-        self.current_task    = TASKS[task_id]
-        self.attempt         = 0
-        self.done            = False
-        return self._make_obs(None, None)
+        self.current_task = TASKS[task_id]
+        self.attempt = 0
+        self.done = False
+        return self._obs(error_message=None, test_results=None)
 
     def step(self, fixed_code: str) -> tuple[dict, float, bool, dict]:
         if self.done or self.current_task is None:
@@ -178,53 +174,52 @@ class CodeDebugEnv:
 
         self.attempt += 1
         task = self.current_task
-        code = _strip_markdown(fixed_code)
+        code = fixed_code
 
-        reward             = 0.0
-        syntax_valid       = False
+        reward = 0.0
+        syntax_valid = False
         runs_without_error = False
         test_results: list[bool] = []
         error_message: str | None = None
-        feedback: list[str] = []
+        feedback_parts: list[str] = []
 
         # 1. Syntax check (+0.1)
         try:
             ast.parse(code)
             syntax_valid = True
             reward += 0.1
-            feedback.append("\u2713 Syntax valid")
+            feedback_parts.append("✓ Syntax valid")
         except SyntaxError as e:
             error_message = f"SyntaxError: {e}"
-            feedback.append(f"Syntax error: {e}")
+            feedback_parts.append(f"✗ Syntax error: {e}")
 
-        # 2. No-change penalty (-0.1)
+        # 2. No-change penalty (−0.1)
         if code.strip() == task["buggy_code"].strip():
             reward -= 0.1
-            feedback.append("Code unchanged from buggy input")
+            feedback_parts.append("✗ Code unchanged from buggy input")
 
-        # 3. Execute + run unit tests
+        # 3. Execute + run tests (+0.1 no-crash, +0.8/N per test)
         if syntax_valid:
-            ns: dict = {"__builtins__": __builtins__}
+            ns: dict = {}
             try:
                 exec(code, ns)
                 runs_without_error = True
                 reward += 0.1
-                feedback.append("\u2713 Runs without error")
+                feedback_parts.append("✓ Runs without error")
             except Exception as e:
                 error_message = f"RuntimeError: {e}"
-                feedback.append(f"Runtime error: {e}")
+                feedback_parts.append(f"✗ Runtime error: {e}")
 
             if runs_without_error:
-                n         = len(task["tests"])
-                per_test  = 0.8 / n
+                n = len(task["tests"])
+                per_test = 0.8 / n
                 timed_out = False
-
                 for expr, expected in task["tests"]:
                     try:
-                        result = _safe_eval(expr, ns, timeout=5)
-                        passed = (result == expected)
+                        result = _run_with_timeout(expr, ns, timeout=3)
+                        passed = result == expected
                     except TimeoutError:
-                        passed    = False
+                        passed = False
                         timed_out = True
                     except Exception:
                         passed = False
@@ -234,46 +229,46 @@ class CodeDebugEnv:
 
                 if timed_out:
                     reward -= 0.2
-                    feedback.append("Timeout — infinite loop?")
+                    feedback_parts.append("✗ Timeout — infinite loop?")
 
                 passed_count = sum(test_results)
-                feedback.append(f"Tests: {passed_count}/{n}")
+                feedback_parts.append(f"Tests: {passed_count}/{n}")
 
+                # Bonus for perfect hard score
                 if task["difficulty"] == "hard" and passed_count == n:
-                    reward += 0.1   # bonus for perfect hard score
+                    reward += 0.1
 
-        reward    = round(min(max(reward, 0.0), 1.0), 4)
+        reward = round(min(max(reward, 0.001), 0.999), 4)
         self.done = True
 
-        return (
-            self._make_obs(error_message, test_results),
-            reward,
-            self.done,
-            {
-                "syntax_valid":       syntax_valid,
-                "runs_without_error": runs_without_error,
-                "tests_passed":       sum(test_results),
-                "tests_total":        len(task["tests"]),
-                "difficulty":         task["difficulty"],
-                "feedback":           " | ".join(feedback),
-            },
-        )
+        obs = self._obs(error_message=error_message, test_results=test_results)
+        info = {
+            "syntax_valid": syntax_valid,
+            "runs_without_error": runs_without_error,
+            "tests_passed": sum(test_results),
+            "tests_total": len(task["tests"]),
+            "difficulty": task["difficulty"],
+            "feedback": " | ".join(feedback_parts),
+        }
+        return obs, reward, self.done, info
 
     def state(self) -> dict:
         return {
             "current_task_id": self.current_task_id,
-            "attempt":         self.attempt,
-            "done":            self.done,
+            "attempt": self.attempt,
+            "done": self.done,
         }
 
-    def _make_obs(self, error_message, test_results) -> dict:
-        t = self.current_task
+    # ── helpers ──────────────────────────────
+
+    def _obs(self, error_message, test_results) -> dict:
+        task = self.current_task
         return {
-            "task_id":       self.current_task_id,
-            "function_name": t["function_name"] if t else "",
-            "buggy_code":    t["buggy_code"]    if t else "",
-            "docstring":     t["docstring"]     if t else "",
+            "task_id": self.current_task_id,
+            "function_name": task["function_name"] if task else "",
+            "buggy_code": task["buggy_code"] if task else "",
+            "docstring": task["docstring"] if task else "",
             "error_message": error_message,
-            "test_results":  test_results,
-            "attempt":       self.attempt,
+            "test_results": test_results,
+            "attempt": self.attempt,
         }
