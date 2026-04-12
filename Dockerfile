@@ -12,10 +12,8 @@ COPY . .
 # Hugging Face Spaces uses port 7860
 EXPOSE 7860
 
-# Runtime env vars — set as Secrets in HF Spaces (do NOT hardcode values)
-ENV API_BASE_URL=""
-ENV MODEL_NAME=""
-ENV HF_TOKEN=""
+# Runtime env vars are injected by the evaluator at docker run time.
+# Do NOT set defaults here — they would override the evaluator's injected values.
 
 # Start server via the server package entry point
 CMD ["python", "server/app.py", "--host", "0.0.0.0", "--port", "7860"]
