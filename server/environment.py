@@ -120,6 +120,8 @@ TASKS: dict[str, dict[str, Any]] = {
     },
 }
 
+TASK_ORDER = ["easy_off_by_one", "medium_logic_bug", "hard_multiple_bugs"]
+
 
 # ─────────────────────────────────────────────
 # Timeout helper — thread-based, safe in any thread (FastAPI async workers)
@@ -156,10 +158,17 @@ class CodeDebugEnv:
         self.current_task: dict | None = None
         self.attempt: int = 0
         self.done: bool = False
+        self._task_cycle_index: int = 0  # cycles tasks on bare reset()
 
     # ── OpenEnv API ──────────────────────────
 
-    def reset(self, task_id: str = "easy_off_by_one") -> dict:
+    def reset(self, task_id: str | None = None) -> dict:
+        if task_id is None:
+            # Cycle easy → medium → hard → easy … so the evaluator's
+            # HTTPEnvClient (which always sends POST /reset with body {})
+            # sees all three graders across successive calls.
+            task_id = TASK_ORDER[self._task_cycle_index % len(TASK_ORDER)]
+            self._task_cycle_index += 1
         if task_id not in TASKS:
             raise ValueError(f"Unknown task_id '{task_id}'. Valid: {list(TASKS)}")
         self.current_task_id = task_id
@@ -169,8 +178,10 @@ class CodeDebugEnv:
         return self._obs(error_message=None, test_results=None)
 
     def step(self, fixed_code: str) -> tuple[dict, float, bool, dict]:
-        if self.done or self.current_task is None:
-            raise ValueError("Call reset() before step().")
+        if self.current_task is None:
+            self.reset()  # first call ever
+        if self.done:
+            self.reset(task_id=self.current_task_id)  # auto-reset after done
 
         self.attempt += 1
         task = self.current_task
@@ -238,7 +249,7 @@ class CodeDebugEnv:
                 if task["difficulty"] == "hard" and passed_count == n:
                     reward += 0.1
 
-        reward = round(min(max(reward, 0.001), 0.999), 4)
+        reward = round(min(max(reward, 0.0), 1.0), 4)
         self.done = True
 
         obs = self._obs(error_message=error_message, test_results=test_results)
