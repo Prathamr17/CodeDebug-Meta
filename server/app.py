@@ -1,14 +1,12 @@
 """
-FastAPI application for CodeDebugEnv — fully OpenEnv-spec compliant.
+FastAPI application for CodeDebugEnv — OpenEnv-spec compliant.
 
-Uses openenv_core.create_app() for the mandatory routes:
-  POST /reset    body: {} or {"task_id": "..."}
-  POST /step     body: {"action": {"fixed_code": "..."}}
+Routes:
+  POST /reset    body: {} or {"task_id": "..."}  → observation
+  POST /step     body: {"action": {"fixed_code": "..."}}  → reward
   GET  /state    → current state dict
   GET  /health   → {"status": "healthy"}
-
-Supplemental routes added on top:
-  GET  /         → HTML landing page (required for HF Spaces iframe)
+  GET  /         → HTML landing page
   GET  /tasks    → task catalogue with grader metadata
   GET  /tasks/{task_id}
 """
@@ -17,96 +15,85 @@ from __future__ import annotations
 
 import sys
 import os
-from dataclasses import asdict
 from typing import Any, Dict, List, Optional
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-# Allow imports from project root when run as `python server/app.py`
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from server.environment import (
-    TASK_ORDER,
-    TASKS,
-    CodeDebugAction,
-    CodeDebugEnv,
-    CodeDebugObservation,
-)
+# ── Only import what actually exists in environment.py ──────────────────────
+from server.environment import TASKS, TASK_ORDER, CodeDebugEnv
 
-try:
-    from openenv_core.env_server.http_server import create_app
-    _HAS_OPENENV = True
-except Exception:
-    _HAS_OPENENV = False
-
-# ─────────────────────────────────────────────
-# Singleton env
-# ─────────────────────────────────────────────
-
+# ────────────────────────────────────────────────────────────────────────────
+app = FastAPI(title="CodeDebugEnv", version="1.0.0")
 env = CodeDebugEnv()
-
-# ─────────────────────────────────────────────
-# Build app via openenv_core.create_app (gives /reset /step /state /health)
-# ─────────────────────────────────────────────
-
-if _HAS_OPENENV:
-    app = create_app(env, CodeDebugAction, CodeDebugObservation, env_name="code-debug-env")
-else:
-    # Fallback: manual FastAPI (should never be reached in production)
-    app = FastAPI(title="CodeDebugEnv", version="1.0.0")
 
 SPACE_URL = "https://xelortop-meta-hf-codedebug.hf.space"
 
 
-# ─────────────────────────────────────────────
-# PATCH /reset to accept task_id in body
-# ─────────────────────────────────────────────
-# create_app registers /reset calling env.reset() with no args (cycles tasks).
-# We override /reset here so callers can also pin a specific task_id.
-# FastAPI uses the LAST route registered for the same path+method, so this
-# override replaces the create_app version.
+# ── Core OpenEnv routes ──────────────────────────────────────────────────────
 
 @app.post("/reset")
-async def reset_override(request: Request) -> Dict[str, Any]:
+async def reset(request: Request) -> Dict[str, Any]:
     """
-    Reset environment.
-
-    Accepts:
-      {}                         → cycle to next task (easy → medium → hard → …)
-      {"task_id": "medium_logic_bug"}  → pin to specific task
+    Reset the environment.
+      {}                            → cycle to next task (easy→medium→hard→…)
+      {"task_id": "medium_logic_bug"} → pin to a specific task
     """
-    import asyncio
-
     body: Dict[str, Any] = {}
     try:
         body = await request.json()
     except Exception:
         pass
 
-    task_id = body.get("task_id") or None
+    task_id: str | None = body.get("task_id") or None   # None triggers cycling
 
-    loop = asyncio.get_event_loop()
-    obs: CodeDebugObservation = await loop.run_in_executor(
-        None, lambda: env.reset(task_id=task_id)
-    )
-
-    obs_dict = asdict(obs)
-    reward = obs_dict.pop("reward", None)
-    done = obs_dict.pop("done", False)
-    obs_dict.pop("metadata", None)
-
-    return {"observation": obs_dict, "reward": reward, "done": done}
+    obs_dict = env.reset(task_id)
+    return {"observation": obs_dict, "reward": None, "done": False}
 
 
-# ─────────────────────────────────────────────
-# Supplemental routes
-# ─────────────────────────────────────────────
+@app.post("/step")
+async def step(request: Request) -> Dict[str, Any]:
+    """
+    Submit a code fix.
+    Accepts both formats:
+      {"action": {"fixed_code": "..."}}   ← OpenEnv standard
+      {"fixed_code": "..."}               ← direct (legacy)
+    """
+    body: Dict[str, Any] = {}
+    try:
+        body = await request.json()
+    except Exception:
+        pass
+
+    # Support nested action OR flat fixed_code
+    action_data = body.get("action", body)
+    fixed_code: str = action_data.get("fixed_code", "")
+
+    try:
+        obs_dict, reward, done, info = env.step(fixed_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return {"observation": obs_dict, "reward": reward, "done": done, "info": info}
+
+
+@app.get("/state")
+def state() -> Dict[str, Any]:
+    return env.state()
+
+
+@app.get("/health")
+def health() -> Dict[str, str]:
+    return {"status": "healthy"}
+
+
+# ── Supplemental routes ──────────────────────────────────────────────────────
 
 @app.get("/", response_class=HTMLResponse)
 def root() -> HTMLResponse:
-    """HTML landing page — required so HF Spaces iframe renders correctly."""
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -161,7 +148,7 @@ def root() -> HTMLResponse:
   <h2>API Endpoints</h2>
   <table>
     <tr><th>Method</th><th>Path</th><th>Description</th></tr>
-    <tr><td><code>POST</code></td><td><code>/reset</code></td><td>Start a task &rarr; initial observation (cycles easy&rarr;medium&rarr;hard)</td></tr>
+    <tr><td><code>POST</code></td><td><code>/reset</code></td><td>Start a task &rarr; cycles easy&rarr;medium&rarr;hard automatically</td></tr>
     <tr><td><code>POST</code></td><td><code>/step</code></td><td>Submit fixed code &rarr; reward + test results</td></tr>
     <tr><td><code>GET</code></td> <td><a href="/state"><code>/state</code></a></td><td>Current environment state</td></tr>
     <tr><td><code>GET</code></td> <td><a href="/tasks"><code>/tasks</code></a></td><td>Task catalogue with grader info</td></tr>
@@ -204,15 +191,15 @@ def root() -> HTMLResponse:
 
   <h2>Quick Start</h2>
   <pre>
-# Reset (cycles through tasks automatically)
+# Reset (cycles automatically)
 curl -X POST {SPACE_URL}/reset -H "Content-Type: application/json" -d '{{}}'
 
-# Reset to a specific task
+# Reset to specific task
 curl -X POST {SPACE_URL}/reset \\
      -H "Content-Type: application/json" \\
      -d '{{"task_id": "easy_off_by_one"}}'
 
-# Submit your fix
+# Submit fix
 curl -X POST {SPACE_URL}/step \\
      -H "Content-Type: application/json" \\
      -d '{{"action": {{"fixed_code": "def sum_list(nums):\\n    return sum(nums)"}}}}'</pre>
@@ -229,7 +216,6 @@ curl -X POST {SPACE_URL}/step \\
 
 @app.get("/tasks")
 def list_tasks() -> List[Dict[str, Any]]:
-    """Task catalogue — returns list with has_grader=true for all tasks."""
     return [
         {
             "id": tid,
@@ -260,9 +246,7 @@ def get_task(task_id: str) -> Dict[str, Any]:
     }
 
 
-# ─────────────────────────────────────────────
-# Entry point (required by openenv validate)
-# ─────────────────────────────────────────────
+# ── Entry point ──────────────────────────────────────────────────────────────
 
 def main(host: str = "0.0.0.0", port: int = 7860) -> None:
     uvicorn.run(app, host=host, port=port)
@@ -274,4 +258,4 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=7860)
     args = parser.parse_args()
-    main()  # uses default host/port for HF Spaces
+    main()
